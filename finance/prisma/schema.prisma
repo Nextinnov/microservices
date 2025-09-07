@@ -1,0 +1,616 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+/// --------------------
+/// Tenant / Business Entity
+/// --------------------
+model Tenant {
+  id           String        @id @default(cuid())
+  name         String
+  slug         String        @unique
+  businessType BusinessType
+  timezone     String        @default("UTC")
+  defaultCurrency String     @default("USD")
+  countryCode  String?
+  metadata     Json?
+  isActive     Boolean       @default(true)
+  createdAt    DateTime      @default(now())
+  updatedAt    DateTime      @updatedAt
+
+  // Relations
+  Transactions     Transaction[]
+  PaymentGateways  PaymentGateway[]
+  PaymentMethods   PaymentMethod[]
+  WebhookEndpoints WebhookEndpoint[]
+  Customers        Customer[]
+  Orders           Order[]
+  Subscriptions    Subscription[]
+  Disputes         Dispute[]
+  Refunds          Refund[]
+  PaymentLinks     PaymentLink[]
+  Settlements      Settlement[]
+  ApiLogs          ApiLog[]
+
+  @@map("tenants")
+}
+
+enum BusinessType {
+  EDTECH
+  ECOMMERCE
+  SAAS
+  MARKETPLACE
+  FINANCE
+  HEALTHCARE
+  TRAVEL
+  OTHER
+}
+
+/// --------------------
+/// Payment Gateway Configuration
+/// --------------------
+model PaymentGateway {
+  id           String    @id @default(cuid())
+  tenantId     String
+  name         GatewayName
+  displayName  String
+  mode         GatewayMode    @default(TEST)
+  apiKey       String         // Encrypted
+  apiSecret    String?        // Encrypted
+  authToken    String?        // Encrypted
+  webhookSecret String?       // Encrypted
+  merchantId   String?
+  endpoint     String?
+  feeStructure Json?          // Gateway-specific fee structure
+  isActive     Boolean        @default(true)
+  createdAt    DateTime       @default(now())
+  updatedAt    DateTime       @updatedAt
+
+  // Relations
+  Tenant        Tenant        @relation(fields: [tenantId], references: [id])
+  Transactions  Transaction[]
+  Settlements   Settlement[]
+  ApiLogs       ApiLog[]
+
+  @@map("payment_gateways")
+}
+
+enum GatewayName {
+  STRIPE
+  RAZORPAY
+  PAYPAL
+  BRAINTREE
+  ADYEN
+  CHECKOUT_COM
+  AUTHORIZE_NET
+  WORLDPAY
+  MOLLIE
+  CUSTOM
+}
+
+enum GatewayMode {
+  TEST
+  LIVE
+}
+
+/// --------------------
+/// Payment Methods
+/// --------------------
+model PaymentMethod {
+  id          String    @id @default(cuid())
+  tenantId    String
+  type        PaymentMethodType
+  name        String
+  isActive    Boolean   @default(true)
+  minAmount   Float?
+  maxAmount   Float?
+  currencies  String[]  // Supported currencies
+  metadata    Json?
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+
+  // Relations
+  Tenant       Tenant    @relation(fields: [tenantId], references: [id])
+  Transactions Transaction[]
+
+  @@map("payment_methods")
+}
+
+enum PaymentMethodType {
+  CARD
+  UPI
+  NETBANKING
+  WALLET
+  EMI
+  PAY_LATER
+  BANK_TRANSFER
+  BANK_REDIRECT
+  DIGITAL_WALLET
+  CRYPTO
+  CASH
+  VOUCHER
+}
+
+/// --------------------
+/// Customers
+/// --------------------
+model Customer {
+  id          String    @id @default(cuid())
+  tenantId    String
+  customerId  String    // External customer ID from business service
+  email       String?
+  phone       String?
+  name        String?
+  metadata    Json?
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+
+  // Relations
+  Tenant        Tenant        @relation(fields: [tenantId], references: [id])
+  Transactions  Transaction[]
+  Orders        Order[]
+  Subscriptions Subscription[]
+  Disputes      Dispute[]
+  PaymentLinks  PaymentLink[]
+
+  @@unique([tenantId, customerId])
+  @@map("customers")
+}
+
+/// --------------------
+/// Orders (optional, if linked to Order service)
+/// --------------------
+model Order {
+  id          String    @id @default(cuid())
+  tenantId    String
+  customerId  String?
+  orderId     String    // External order ID from business service
+  amount      Float
+  currency    String    @default("USD")
+  description String?
+  metadata    Json?
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+
+  // Relations
+  Tenant       Tenant       @relation(fields: [tenantId], references: [id])
+  Customer     Customer?    @relation(fields: [customerId], references: [id])
+  Transactions Transaction[]
+
+  @@unique([tenantId, orderId])
+  @@map("orders")
+}
+
+/// --------------------
+/// Transactions Core
+/// --------------------
+model Transaction {
+  id                   String        @id @default(cuid())
+  tenantId             String
+  gatewayId            String?
+  paymentMethodId      String?
+  customerId           String?
+  orderId              String?
+  subscriptionId       String?
+
+  // Transaction details
+  transactionType      TransactionType
+  status               TransactionStatus
+  amount               Float
+  currency             String        @default("USD")
+  baseCurrency         String?       // For forex conversions
+  forexRate            Float?        // Exchange rate if currency conversion happened
+  baseAmount           Float?        // Amount in base currency
+
+  // Financial details
+  gatewayFee           Float?
+  taxAmount            Float?
+  discountAmount       Float?
+  netAmount            Float?
+  amountRefundable     Float?        // Amount that can still be refunded
+
+  // Gateway references
+  gatewayTransactionId String?       // Unique ID from gateway
+  gatewayOrderId       String?       // Order ID from gateway
+  gatewayPaymentMethod String?       // Payment method details from gateway
+
+  // Metadata
+  description          String?
+  statementDescriptor  String?       // How it appears on customer statement
+  metadata             Json?
+  customFields         Json?         // Business-specific custom fields
+
+  // Timestamps
+  createdAt            DateTime      @default(now())
+  updatedAt            DateTime      @updatedAt
+  initiatedAt          DateTime?     // When checkout was initiated
+  attemptedAt          DateTime?     // When payment was attempted
+  authorizedAt         DateTime?     // When payment was authorized
+  capturedAt           DateTime?     // When payment was captured
+  expiredAt            DateTime?     // When payment link expired
+  canceledAt           DateTime?     // When payment was canceled
+
+  // Relations
+  Tenant           Tenant           @relation(fields: [tenantId], references: [id])
+  PaymentGateway   PaymentGateway?  @relation(fields: [gatewayId], references: [id])
+  PaymentMethod    PaymentMethod?   @relation(fields: [paymentMethodId], references: [id])
+  Customer         Customer?        @relation(fields: [customerId], references: [id])
+  Order            Order?           @relation(fields: [orderId], references: [id])
+  Subscription     Subscription?    @relation(fields: [subscriptionId], references: [id])
+  Events           TransactionEvent[]
+  Refunds          Refund[]
+  Disputes         Dispute[]
+  PaymentLinks     PaymentLink[]
+
+  @@index([tenantId])
+  @@index([gatewayTransactionId])
+  @@index([createdAt])
+  @@index([status])
+  @@map("transactions")
+}
+
+enum TransactionType {
+  PURCHASE
+  AUTHORIZE
+  CAPTURE
+  REFUND
+  PARTIAL_REFUND
+  CHARGEBACK
+  DISPUTE
+  VOID
+  TRANSFER
+  PAYOUT
+  SUBSCRIPTION
+  DONATION
+  PREAUTH
+  POSTAUTH
+}
+
+enum TransactionStatus {
+  DRAFT
+  INITIATED
+  PENDING
+  ATTEMPTED
+  AUTHORIZED
+  CAPTURED
+  EXPIRED
+  FAILED
+  CANCELED
+  PARTIALLY_REFUNDED
+  REFUNDED
+  DISPUTED
+  CHARGEBACK
+  UNDER_REVIEW
+  REQUIRES_ACTION
+}
+
+/// --------------------
+/// Transaction Events (Audit Log)
+/// --------------------
+model TransactionEvent {
+  id             String        @id @default(cuid())
+  transactionId  String
+  eventType      TransactionEventType
+  status         TransactionStatus
+  code           String?       // Error code or status code
+  message        String?
+  payload        Json?         // Raw webhook payload or request/response
+  ipAddress      String?
+  userAgent      String?
+  performedBy    String?       // Customer ID, system, or admin user
+  createdAt      DateTime      @default(now())
+
+  // Relations
+  Transaction    Transaction   @relation(fields: [transactionId], references: [id])
+
+  @@index([transactionId])
+  @@index([createdAt])
+  @@map("transaction_events")
+}
+
+enum TransactionEventType {
+  CREATED
+  UPDATED
+  STATUS_CHANGE
+  WEBHOOK_RECEIVED
+  GATEWAY_REQUEST
+  GATEWAY_RESPONSE
+  REFUND_INITIATED
+  DISPUTE_CREATED
+  NOTE_ADDED
+  MANUAL_INTERVENTION
+}
+
+/// --------------------
+/// Payment Links (for shareable payment requests)
+/// --------------------
+model PaymentLink {
+  id              String        @id @default(cuid())
+  tenantId        String
+  transactionId   String?
+  linkId          String        @unique
+  amount          Float
+  currency        String        @default("USD")
+  description     String
+  purpose         String?       // Invoice, donation, product, etc.
+  customerId      String?
+  metadata        Json?
+  expiresAt       DateTime?
+  isActive        Boolean       @default(true)
+  successUrl      String?
+  cancelUrl       String?
+  webhookUrl      String?
+  createdAt       DateTime      @default(now())
+  updatedAt       DateTime      @updatedAt
+
+  // Relations
+  Tenant          Tenant        @relation(fields: [tenantId], references: [id])
+  Transaction     Transaction?  @relation(fields: [transactionId], references: [id])
+  Customer        Customer?     @relation(fields: [customerId], references: [id])
+
+  @@map("payment_links")
+}
+
+/// --------------------
+/// Subscriptions (Recurring Payments)
+/// --------------------
+model Subscription {
+  id               String        @id @default(cuid())
+  tenantId         String
+  customerId       String
+  subscriptionId   String        // External subscription ID
+  planId           String?       // External plan ID
+  status           SubscriptionStatus
+  amount           Float
+  currency         String        @default("USD")
+  interval         SubscriptionInterval
+  intervalCount    Int           @default(1)
+  currentPeriodStart DateTime?
+  currentPeriodEnd DateTime?
+  cancelAtPeriodEnd Boolean      @default(false)
+  canceledAt       DateTime?
+  trialStart       DateTime?
+  trialEnd         DateTime?
+  metadata         Json?
+  createdAt        DateTime      @default(now())
+  updatedAt        DateTime      @updatedAt
+
+  // Relations
+  Tenant           Tenant        @relation(fields: [tenantId], references: [id])
+  Customer         Customer      @relation(fields: [customerId], references: [id])
+  Transactions     Transaction[]
+
+  @@map("subscriptions")
+}
+
+enum SubscriptionStatus {
+  ACTIVE
+  PAST_DUE
+  CANCELED
+  EXPIRED
+  PAUSED
+  TRIALING
+  UNPAID
+  INCOMPLETE
+  INCOMPLETE_EXPIRED
+}
+
+enum SubscriptionInterval {
+  DAY
+  WEEK
+  MONTH
+  QUARTER
+  YEAR
+  CUSTOM
+}
+
+/// --------------------
+/// Refunds
+/// --------------------
+model Refund {
+  id              String        @id @default(cuid())
+  tenantId        String
+  transactionId   String
+  refundId        String        // External refund ID
+  amount          Float
+  currency        String        @default("USD")
+  reason          RefundReason?
+  status          RefundStatus
+  gatewayRefundId String?       // Gateway's refund ID
+  failureReason   String?
+  metadata        Json?
+  processedBy     String?       // Customer ID, system, or admin user
+  createdAt       DateTime      @default(now())
+  updatedAt       DateTime      @updatedAt
+  requestedAt     DateTime?
+  processedAt     DateTime?
+  failedAt        DateTime?
+
+  // Relations
+  Tenant          Tenant        @relation(fields: [tenantId], references: [id])
+  Transaction     Transaction   @relation(fields: [transactionId], references: [id])
+
+  @@map("refunds")
+}
+
+enum RefundReason {
+  DUPLICATE
+  FRAUDULENT
+  REQUESTED_BY_CUSTOMER
+  PRODUCT_UNACCEPTABLE
+  PRODUCT_DAMAGED
+  SERVICE_NOT_RENDERED
+  CANCELLATION
+  OTHER
+}
+
+enum RefundStatus {
+  PENDING
+  APPROVED
+  REJECTED
+  PROCESSING
+  SUCCEEDED
+  FAILED
+  CANCELLED
+}
+
+/// --------------------
+/// Disputes and Chargebacks
+/// --------------------
+model Dispute {
+  id              String        @id @default(cuid())
+  tenantId        String
+  transactionId   String
+  customerId      String?
+  disputeId       String        // External dispute ID
+  gatewayDisputeId String?      // Gateway's dispute ID
+  amount          Float
+  currency        String        @default("USD")
+  reason          DisputeReason?
+  status          DisputeStatus
+  evidence        Json?         // Dispute evidence documents
+  metadata        Json?
+  createdAt       DateTime      @default(now())
+  updatedAt       DateTime      @updatedAt
+  openedAt        DateTime?
+  closedAt        DateTime?
+
+  // Relations
+  Tenant          Tenant        @relation(fields: [tenantId], references: [id])
+  Transaction     Transaction   @relation(fields: [transactionId], references: [id])
+  Customer        Customer?     @relation(fields: [customerId], references: [id])
+
+  @@map("disputes")
+}
+
+enum DisputeReason {
+  FRAUDULENT
+  DUPLICATE
+  SUBSCRIPTION_CANCELED
+  PRODUCT_UNACCEPTABLE
+  PRODUCT_NOT_RECEIVED
+  UNRECOGNIZED
+  CREDIT_NOT_PROCESSED
+  GENERAL
+}
+
+enum DisputeStatus {
+  WON
+  LOST
+  OPEN
+  UNDER_REVIEW
+  CHARGE_REFUNDED
+  WARNING_NEEDS_RESPONSE
+  WARNING_UNDER_REVIEW
+  WARNING_CLOSED
+}
+
+/// --------------------
+/// Webhook Endpoints
+/// --------------------
+model WebhookEndpoint {
+  id           String        @id @default(cuid())
+  tenantId     String
+  url          String
+  secret       String        // For verifying webhook signatures
+  events       WebhookEvent[]
+  isActive     Boolean       @default(true)
+  createdAt    DateTime      @default(now())
+  updatedAt    DateTime      @updatedAt
+
+  // Relations
+  Tenant       Tenant        @relation(fields: [tenantId], references: [id])
+
+  @@map("webhook_endpoints")
+}
+
+enum WebhookEvent {
+  TRANSACTION_CREATED
+  TRANSACTION_UPDATED
+  TRANSACTION_SUCCESS
+  TRANSACTION_FAILED
+  TRANSACTION_REFUNDED
+  SUBSCRIPTION_CREATED
+  SUBSCRIPTION_UPDATED
+  SUBSCRIPTION_CANCELED
+  REFUND_CREATED
+  REFUND_UPDATED
+  DISPUTE_CREATED
+  DISPUTE_UPDATED
+  PAYMENT_LINK_CREATED
+  PAYMENT_LINK_UPDATED
+}
+
+/// --------------------
+/// Settlement and Reconciliation
+/// --------------------
+model Settlement {
+  id               String        @id @default(cuid())
+  tenantId         String
+  gatewayId        String
+  settlementId     String        // External settlement ID
+  gatewayBatchId   String?       // Gateway's batch ID
+  startDate        DateTime
+  endDate          DateTime
+  totalAmount      Float
+  currency         String        @default("USD")
+  totalFees        Float?
+  netAmount        Float?
+  status           SettlementStatus
+  transactions     Json?         // Array of transaction IDs in this settlement
+  metadata         Json?
+  createdAt        DateTime      @default(now())
+  updatedAt        DateTime      @updatedAt
+  processedAt      DateTime?
+
+  // Relations
+  Tenant           Tenant        @relation(fields: [tenantId], references: [id])
+  PaymentGateway   PaymentGateway @relation(fields: [gatewayId], references: [id])
+
+  @@map("settlements")
+}
+
+enum SettlementStatus {
+  PENDING
+  PROCESSING
+  COMPLETED
+  FAILED
+  DISPUTED
+}
+
+/// --------------------
+/// API Request Log (for debugging and analytics)
+/// --------------------
+model ApiLog {
+  id           String        @id @default(cuid())
+  tenantId     String?
+  gatewayId    String?
+  direction    ApiDirection
+  url          String
+  method       String
+  statusCode   Int?
+  requestBody  Json?
+  responseBody Json?
+  headers      Json?
+  latency      Int?          // Response time in ms
+  error        String?
+  createdAt    DateTime      @default(now())
+
+  // Relations
+  Tenant       Tenant?       @relation(fields: [tenantId], references: [id])
+  PaymentGateway PaymentGateway? @relation(fields: [gatewayId], references: [id])
+
+  @@index([createdAt])
+  @@index([tenantId])
+  @@map("api_logs")
+}
+
+enum ApiDirection {
+  OUTBOUND
+  INBOUND
+}

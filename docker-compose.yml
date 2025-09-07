@@ -1,0 +1,59 @@
+version: "3.9"
+
+networks:
+  vidyaaz_net:
+    external: true
+    name: micros_vidyaaz_net
+
+services:
+  gateway:
+    build: ./gateway
+    container_name: centralized-gateway
+    environment:
+      - PORT=5010
+      - API_KEY=dev-secret-key
+      - RATE_LIMIT_WINDOW_MS=60000
+      - RATE_LIMIT_MAX=100
+    ports:
+      - "5010:5010"
+    networks:
+      - vidyaaz_net
+
+  finance:
+    build: ./finance
+    container_name: centralized-finance
+    environment:
+      - PORT=5006
+      - DATABASE_URL=postgresql://admin_vidyaaz:SuperStrongPassword123!@69.62.78.142:5432/finance_local_database_url
+      - DIRECT_URL=postgresql://admin_vidyaaz:SuperStrongPassword123!@69.62.78.142:5432/finance_local_database_url
+      - SHADOW_DATABASE_URL=postgresql://admin_vidyaaz:SuperStrongPassword123!@69.62.78.142:5432/finance_local_shadow_url
+    ports:
+      - "5006:5006"
+    networks:
+      - vidyaaz_net
+
+  hrms:
+    build: ./hrms
+    container_name: centralized-hrms
+    environment:
+      - PORT=5007
+      - DATABASE_URL=postgresql://admin_vidyaaz:SuperStrongPassword123!@69.62.78.142:5432/hrms_local_database_url
+      - DIRECT_URL=postgresql://admin_vidyaaz:SuperStrongPassword123!@69.62.78.142:5432/hrms_local_database_url
+      - SHADOW_DATABASE_URL=postgresql://admin_vidyaaz:SuperStrongPassword123!@69.62.78.142:5432/hrms_local_shadow_url
+    ports:
+      - "5007:5007"
+    networks:
+      - vidyaaz_net
+
+  mailer:
+    build: ./mailer
+    container_name: centralized-mailer
+    environment:
+      - PORT=5008
+      - DATABASE_URL=postgresql://admin_vidyaaz:SuperStrongPassword123!@69.62.78.142:5432/mailer_local_database_url
+      - DIRECT_URL=postgresql://admin_vidyaaz:SuperStrongPassword123!@69.62.78.142:5432/mailer_local_database_url
+      - SHADOW_DATABASE_URL=postgresql://admin_vidyaaz:SuperStrongPassword123!@69.62.78.142:5432/mailer_local_shadow_url
+    ports:
+      - "5008:5008"
+    networks:
+      - vidyaaz_net

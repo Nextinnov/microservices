@@ -1,0 +1,403 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+/// --------------------
+/// Tenants / Companies
+/// --------------------
+model Tenant {
+  id           String        @id @default(cuid())
+  name         String
+  slug         String        @unique
+  businessType BusinessType
+  industry     String?       // More specific than business type
+  timezone     String        @default("UTC")
+  currency     String        @default("USD")
+  config       Json?         // Tenant-specific configurations
+  isActive     Boolean       @default(true)
+  createdAt    DateTime      @default(now())
+  updatedAt    DateTime      @updatedAt
+
+  Employees    Employee[]
+  Departments  Department[]
+  Locations    Location[]
+  JobTitles    JobTitle[]
+  LeavePolicies LeavePolicy[]
+  CustomFields CustomField[]
+}
+
+/// --------------------
+/// Business Types (Extended)
+/// --------------------
+enum BusinessType {
+  EDTECH
+  ECOMMERCE
+  SAAS
+  FINANCE
+  HEALTHCARE
+  MANUFACTURING
+  RETAIL
+  HOSPITALITY
+  CONSULTING
+  NON_PROFIT
+  GOVERNMENT
+  OTHER
+}
+
+/// --------------------
+/// Locations (Physical offices/branches)
+/// --------------------
+model Location {
+  id          String     @id @default(cuid())
+  tenantId    String
+  name        String
+  address     Json       // structured address data
+  timezone    String
+  isHeadquarter Boolean  @default(false)
+  isActive    Boolean    @default(true)
+  createdAt   DateTime   @default(now())
+  updatedAt   DateTime   @updatedAt
+
+  Tenant      Tenant     @relation(fields: [tenantId], references: [id])
+  Employees   Employee[]
+  Departments Department[]
+}
+
+/// --------------------
+/// Departments (Enhanced)
+/// --------------------
+model Department {
+  id          String     @id @default(cuid())
+  tenantId    String
+  locationId  String?
+  name        String
+  code        String?    // Department code/short name
+  description String?
+  parentId    String?    // for nested hierarchy
+  costCenter  String?
+  isActive    Boolean    @default(true)
+  createdAt   DateTime   @default(now())
+  updatedAt   DateTime   @updatedAt
+
+  Tenant      Tenant     @relation(fields: [tenantId], references: [id])
+  Location    Location?  @relation(fields: [locationId], references: [id])
+  Employees   Employee[]
+  JobTitles   JobTitle[]
+  Children    Department[] @relation("DepartmentHierarchy")
+  Parent      Department? @relation("DepartmentHierarchy", fields: [parentId], references: [id])
+}
+
+/// --------------------
+/// Job Titles/Positions
+/// --------------------
+model JobTitle {
+  id           String     @id @default(cuid())
+  tenantId     String
+  departmentId String?
+  title        String
+  code         String?    // Job code
+  description  String?
+  payGrade     String?
+  isActive     Boolean    @default(true)
+  createdAt    DateTime   @default(now())
+  updatedAt    DateTime   @updatedAt
+
+  Tenant       Tenant     @relation(fields: [tenantId], references: [id])
+  Department   Department? @relation(fields: [departmentId], references: [id])
+  Employees    Employee[]
+}
+
+/// --------------------
+/// Employees (Enhanced)
+/// --------------------
+model Employee {
+  id                 String           @id @default(cuid())
+  tenantId           String
+  departmentId       String?
+  locationId         String?
+  jobTitleId         String?
+  supervisorId       String?          // Reporting manager
+  veid               String           @unique // 8-digit unique code
+  employeeNumber     String?          // Alternative ID system
+  firstName          String
+  middleName         String?
+  lastName           String
+  email              String           @unique
+  workEmail          String?          // Company email if different
+  phone              String?
+  mobile             String?
+  emergencyContact   Json?            // Emergency contact details
+  gender             Gender?
+  dob                DateTime?
+  nationality        String?
+  maritalStatus      MaritalStatus?
+  address            Json?            // Current address
+  permanentAddress   Json?            // Permanent address
+  role               String
+  employmentType     EmploymentType
+  employmentStatus   EmploymentStatus @default(ACTIVE)
+  dateOfJoining      DateTime
+  probationEndDate   DateTime?
+  dateOfLeaving      DateTime?
+  terminationReason  TerminationReason?
+  documents          Json?            // Employee documents metadata
+  salaryInfo         Json?            // Salary structure and details
+  bankDetails        Json?            // Bank account information
+  skills             Json?            // Skills and competencies
+  education          Json?            // Educational background
+  experience         Json?            // Work experience
+  isActive           Boolean          @default(true)
+  createdAt          DateTime         @default(now())
+  updatedAt          DateTime         @updatedAt
+
+  // Relations
+  Tenant             Tenant           @relation(fields: [tenantId], references: [id])
+  Department         Department?      @relation(fields: [departmentId], references: [id])
+  Location           Location?        @relation(fields: [locationId], references: [id])
+  JobTitle           JobTitle?        @relation(fields: [jobTitleId], references: [id])
+  Supervisor         Employee?        @relation("EmployeeHierarchy", fields: [supervisorId], references: [id])
+  Subordinates       Employee[]       @relation("EmployeeHierarchy")
+  AuthUser           AuthUser?        @relation(fields: [id], references: [employeeId])
+  AuditLogs          AuditLog[]
+  LeaveRequests      LeaveRequest[]
+  AttendanceRecords  AttendanceRecord[]
+  CustomFieldValues  CustomFieldValue[]
+}
+
+/// --------------------
+/// Custom Fields System
+/// --------------------
+model CustomField {
+  id          String     @id @default(cuid())
+  tenantId    String
+  entityType  EntityType // EMPLOYEE, DEPARTMENT, etc.
+  name        String
+  type        FieldType  // TEXT, NUMBER, DATE, BOOLEAN, SELECT
+  options     String[]?  // For SELECT type
+  isRequired  Boolean    @default(false)
+  isActive    Boolean    @default(true)
+  createdAt   DateTime   @default(now())
+  updatedAt   DateTime   @updatedAt
+
+  Tenant      Tenant     @relation(fields: [tenantId], references: [id])
+  Values      CustomFieldValue[]
+}
+
+model CustomFieldValue {
+  id           String      @id @default(cuid())
+  tenantId     String
+  customFieldId String
+  entityId     String      // ID of the entity (employee, department, etc.)
+  value        Json?
+  createdAt    DateTime    @default(now())
+  updatedAt    DateTime    @updatedAt
+
+  Tenant       Tenant      @relation(fields: [tenantId], references: [id])
+  CustomField  CustomField @relation(fields: [customFieldId], references: [id])
+  Employee     Employee?   @relation(fields: [entityId], references: [id])
+}
+
+/// --------------------
+/// Leave Management
+/// --------------------
+model LeavePolicy {
+  id          String     @id @default(cuid())
+  tenantId    String
+  name        String
+  description String?
+  rules       Json       // Leave accrual rules, eligibility, etc.
+  isActive    Boolean    @default(true)
+  createdAt   DateTime   @default(now())
+  updatedAt   DateTime   @updatedAt
+
+  Tenant      Tenant     @relation(fields: [tenantId], references: [id])
+  LeaveRequests LeaveRequest[]
+}
+
+model LeaveRequest {
+  id           String         @id @default(cuid())
+  tenantId     String
+  employeeId   String
+  leavePolicyId String
+  type         LeaveType
+  startDate    DateTime
+  endDate      DateTime
+  duration     Float          // in days
+  reason       String?
+  status       LeaveStatus    @default(PENDING)
+  approvedById String?        // Manager who approved/rejected
+  comments     String?
+  createdAt    DateTime       @default(now())
+  updatedAt    DateTime       @updatedAt
+
+  Tenant       Tenant         @relation(fields: [tenantId], references: [id])
+  Employee     Employee       @relation(fields: [employeeId], references: [id])
+  LeavePolicy  LeavePolicy    @relation(fields: [leavePolicyId], references: [id])
+  ApprovedBy   Employee?      @relation("LeaveApprovals", fields: [approvedById], references: [id])
+}
+
+/// --------------------
+/// Attendance Management
+/// --------------------
+model AttendanceRecord {
+  id          String     @id @default(cuid())
+  tenantId    String
+  employeeId  String
+  date        DateTime
+  checkIn     DateTime?
+  checkOut    DateTime?
+  hoursWorked Float?
+  status      AttendanceStatus
+  notes       String?
+  createdAt   DateTime   @default(now())
+  updatedAt   DateTime   @updatedAt
+
+  Tenant      Tenant     @relation(fields: [tenantId], references: [id])
+  Employee    Employee   @relation(fields: [employeeId], references: [id])
+
+  @@unique([tenantId, employeeId, date])
+}
+
+/// --------------------
+/// Authentication System
+/// --------------------
+model AuthUser {
+  id          String   @id @default(cuid())
+  employeeId  String   @unique
+  username    String   @unique
+  password    String   // hashed
+  role        UserRole
+  permissions String[] // Fine-grained permissions
+  lastLogin   DateTime?
+  isActive    Boolean  @default(true)
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  Employee    Employee @relation(fields: [employeeId], references: [id])
+}
+
+/// --------------------
+/// Audit Logs (Enhanced)
+/// --------------------
+model AuditLog {
+  id          String    @id @default(cuid())
+  tenantId    String
+  actorId     String    // User who performed the action
+  employeeId  String?   // Affected employee (if applicable)
+  entityType  String    // Type of entity affected
+  entityId    String?   // ID of entity affected
+  action      String    // CREATE, UPDATE, DELETE, etc.
+  module      String    // HR, PAYROLL, ATTENDANCE, etc.
+  previous    Json?
+  current     Json?
+  ipAddress   String?
+  userAgent   String?
+  createdAt   DateTime  @default(now())
+
+  Tenant      Tenant    @relation(fields: [tenantId], references: [id])
+  Actor       Employee  @relation("AuditLogActor", fields: [actorId], references: [id])
+  Employee    Employee? @relation("AuditLogEmployee", fields: [employeeId], references: [id])
+}
+
+/// --------------------
+/// Enums (Extended)
+/// --------------------
+enum EmploymentStatus {
+  ACTIVE
+  INACTIVE
+  TERMINATED
+  ON_LEAVE
+  PROBATION
+  RETIRED
+  RESIGNED
+}
+
+enum EmploymentType {
+  FULL_TIME
+  PART_TIME
+  CONTRACT
+  INTERN
+  TEMPORARY
+  FREELANCE
+}
+
+enum Gender {
+  MALE
+  FEMALE
+  OTHER
+  PREFER_NOT_TO_SAY
+}
+
+enum MaritalStatus {
+  SINGLE
+  MARRIED
+  DIVORCED
+  WIDOWED
+  SEPARATED
+}
+
+enum TerminationReason {
+  RESIGNATION
+  TERMINATION
+  RETIREMENT
+  END_OF_CONTRACT
+  REDUNDANCY
+  OTHER
+}
+
+enum UserRole {
+  SUPER_ADMIN
+  ADMIN
+  MANAGER
+  HR
+  EMPLOYEE
+  GUEST
+}
+
+enum LeaveType {
+  ANNUAL
+  SICK
+  MATERNITY
+  PATERNITY
+  BEREAVEMENT
+  UNPAID
+  OTHER
+}
+
+enum LeaveStatus {
+  PENDING
+  APPROVED
+  REJECTED
+  CANCELLED
+}
+
+enum AttendanceStatus {
+  PRESENT
+  ABSENT
+  LATE
+  HALF_DAY
+  HOLIDAY
+  WEEKEND
+  LEAVE
+}
+
+enum EntityType {
+  EMPLOYEE
+  DEPARTMENT
+  LOCATION
+  JOB_TITLE
+}
+
+enum FieldType {
+  TEXT
+  NUMBER
+  DATE
+  BOOLEAN
+  SELECT
+  MULTI_SELECT
+}

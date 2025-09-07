@@ -1,0 +1,483 @@
+// This is your Prisma schema file,
+// learn more about it in the docs: https://pris.ly/d/prisma-schema
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+/// --------------------
+/// Tenant / Brand / Organization
+/// --------------------
+model Tenant {
+  id           String    @id @default(cuid())
+  name         String
+  slug         String    @unique
+  description  String?
+  logo         String?
+  website      String?
+  timezone     String    @default("UTC")
+  config       Json?
+  status       TenantStatus @default(ACTIVE)
+  createdAt    DateTime  @default(now())
+  updatedAt    DateTime  @updatedAt
+  deletedAt    DateTime?
+
+  // Relations
+  Users             User[]
+  Providers         Provider[]
+  Templates         Template[]
+  Campaigns         Campaign[]
+  Notifications     Notification[]
+  Senders           Sender[]
+  OTPs              OTP[]
+  SuppressionLists  SuppressionList[]
+  AuditLogs         AuditLog[]
+  WebhookEndpoints  WebhookEndpoint[]
+  BillingPlans      BillingPlan[]
+
+  @@map("tenants")
+}
+
+/// --------------------
+/// Users (customers, employees, etc.)
+/// --------------------
+model User {
+  id           String    @id @default(cuid())
+  tenantId     String
+  externalId   String?   // ID from external system
+  email        String
+  phone        String?
+  name         String?
+  avatar       String?
+  timezone     String?
+  locale       String?   @default("en-US")
+  metadata     Json?
+  createdAt    DateTime  @default(now())
+  updatedAt    DateTime  @updatedAt
+  deletedAt    DateTime?
+
+  // Relations
+  Tenant          Tenant          @relation(fields: [tenantId], references: [id])
+  Notifications   Notification[]
+  UserPreferences UserPreferences?
+  UserSegments    UserSegment[]
+
+  @@unique([tenantId, email])
+  @@unique([tenantId, phone])
+  @@map("users")
+}
+
+/// --------------------
+/// Notification Providers (email, sms, push)
+/// --------------------
+model Provider {
+  id               String     @id @default(cuid())
+  tenantId         String
+  name             String
+  channel          Channel
+  type             ProviderType
+  apiKey           String
+  apiSecret        String?
+  endpoint         String?
+  rateLimitPerSec  Int?       @default(10)
+  dailyQuota       Int?
+  monthlyQuota     Int?
+  priority         Int        @default(1) // Lower number = higher priority
+  active           Boolean    @default(true)
+  validated        Boolean    @default(false)
+  validationError  String?
+  createdAt        DateTime   @default(now())
+  updatedAt        DateTime   @updatedAt
+
+  // Relations
+  Tenant        Tenant         @relation(fields: [tenantId], references: [id])
+  Notifications Notification[]
+  Senders       Sender[]
+
+  @@map("providers")
+}
+
+/// --------------------
+/// Senders (from email, phone, push token)
+/// --------------------
+model Sender {
+  id           String     @id @default(cuid())
+  tenantId     String
+  providerId   String?
+  name         String
+  identity     String     // email address, phone number, etc.
+  channel      Channel
+  isDefault    Boolean    @default(false)
+  isVerified   Boolean    @default(false)
+  dnsRecords   Json?      // DKIM, SPF, DMARC records for email
+  metadata     Json?
+  active       Boolean    @default(true)
+  createdAt    DateTime   @default(now())
+  updatedAt    DateTime   @updatedAt
+
+  // Relations
+  Tenant       Tenant     @relation(fields: [tenantId], references: [id])
+  Provider     Provider?  @relation(fields: [providerId], references: [id])
+  Notifications Notification[]
+  Campaigns    Campaign[]
+
+  @@unique([tenantId, identity])
+  @@map("senders")
+}
+
+/// --------------------
+/// Notification Templates
+/// --------------------
+model Template {
+  id            String     @id @default(cuid())
+  tenantId      String
+  code          String     // Internal reference code
+  name          String
+  description   String?
+  subject       String
+  html          String?
+  text          String?
+  preview       String?
+  variables     Json       // JSON schema of available variables
+  category      String?
+  tags          String[]
+  version       Int        @default(1)
+  status        TemplateStatus @default(DRAFT)
+  isActive      Boolean    @default(true)
+  createdAt     DateTime   @default(now())
+  updatedAt     DateTime   @updatedAt
+
+  // Relations
+  Tenant       Tenant       @relation(fields: [tenantId], references: [id])
+  Notifications Notification[]
+  Campaigns    Campaign[]
+
+  @@unique([tenantId, code])
+  @@map("templates")
+}
+
+/// --------------------
+/// Notifications (sent messages)
+/// --------------------
+model Notification {
+  id             String       @id @default(cuid())
+  tenantId       String
+  userId         String?
+  templateId     String?
+  senderId       String?
+  providerId     String?
+  channel        Channel      @default(EMAIL)
+  status         NotificationStatus @default(QUEUED)
+  subject        String?
+  content        String?      // For SMS or simplified content
+  variables      Json?
+  metadata       Json?        // Additional context
+  priority       Int          @default(1)
+  attempts       Int          @default(0)
+  scheduledAt    DateTime?
+  sentAt         DateTime?
+  deliveredAt    DateTime?
+  openedAt       DateTime?
+  clickedAt      DateTime?
+  error          String?
+  traceId        String?
+  cost           Float?
+  createdAt      DateTime     @default(now())
+  updatedAt      DateTime     @updatedAt
+
+  // Relations
+  Tenant           Tenant           @relation(fields: [tenantId], references: [id])
+  User             User?            @relation(fields: [userId], references: [id])
+  Template         Template?        @relation(fields: [templateId], references: [id])
+  Sender           Sender?          @relation(fields: [senderId], references: [id])
+  Provider         Provider?        @relation(fields: [providerId], references: [id])
+  DeliveryEvents   DeliveryEvent[]
+  NotificationTags NotificationTag[]
+
+  @@index([tenantId, status])
+  @@index([tenantId, channel])
+  @@index([tenantId, createdAt])
+  @@index([traceId])
+  @@map("notifications")
+}
+
+/// --------------------
+/// Delivery Events (webhooks from providers)
+/// --------------------
+model DeliveryEvent {
+  id             String       @id @default(cuid())
+  notificationId String
+  type           String       // sent, delivered, bounced, etc.
+  provider       String?
+  data           Json?
+  occurredAt     DateTime     @default(now())
+  createdAt      DateTime     @default(now())
+
+  // Relations
+  Notification Notification @relation(fields: [notificationId], references: [id])
+
+  @@index([notificationId])
+  @@map("delivery_events")
+}
+
+/// --------------------
+/// Campaigns (bulk notifications)
+/// --------------------
+model Campaign {
+  id           String       @id @default(cuid())
+  tenantId     String
+  name         String
+  description  String?
+  templateId   String?
+  senderId     String?
+  segmentQuery Json?        // Audience selection criteria
+  status       CampaignStatus @default(DRAFT)
+  schedule     DateTime?
+  startedAt    DateTime?
+  completedAt  DateTime?
+  stats        Json?        // opens, clicks, etc.
+  metadata     Json?
+  createdAt    DateTime     @default(now())
+  updatedAt    DateTime     @updatedAt
+
+  // Relations
+  Tenant        Tenant      @relation(fields: [tenantId], references: [id])
+  Template      Template?   @relation(fields: [templateId], references: [id])
+  Sender        Sender?     @relation(fields: [senderId], references: [id])
+  Notifications Notification[]
+
+  @@map("campaigns")
+}
+
+/// --------------------
+/// User Segments (for targeting)
+/// --------------------
+model UserSegment {
+  id          String   @id @default(cuid())
+  tenantId    String
+  name        String
+  description String?
+  query       Json     // Filter criteria for users
+  userCount   Int      @default(0)
+  isActive    Boolean  @default(true)
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  // Relations
+  Tenant Tenant       @relation(fields: [tenantId], references: [id])
+  Users  User[]
+
+  @@map("user_segments")
+}
+
+/// --------------------
+/// OTPs / Session Verification
+/// --------------------
+model OTP {
+  id           String   @id @default(cuid())
+  tenantId     String
+  userId       String
+  code         String
+  type         OTPType
+  context      Json?     // Additional context (IP, user agent, etc.)
+  validFrom    DateTime
+  validTo      DateTime
+  attempts     Int       @default(0)
+  used         Boolean   @default(false)
+  usedAt       DateTime?
+  createdAt    DateTime  @default(now())
+  updatedAt    DateTime  @updatedAt
+
+  // Relations
+  Tenant Tenant @relation(fields: [tenantId], references: [id])
+  User   User   @relation(fields: [userId], references: [id])
+
+  @@index([tenantId, userId, type])
+  @@index([createdAt])
+  @@map("otps")
+}
+
+/// --------------------
+/// User Preferences
+/// --------------------
+model UserPreferences {
+  id         String   @id @default(cuid())
+  userId     String   @unique
+  emailOptIn Boolean  @default(true)
+  smsOptIn   Boolean  @default(false)
+  pushOptIn  Boolean  @default(false)
+  categories String[] // Categories user wants to receive
+  frequency  String?  // How often they want notifications
+  locale     String?  @default("en-US")
+  timezone   String?
+  createdAt  DateTime @default(now())
+  updatedAt  DateTime @updatedAt
+
+  // Relations
+  User User @relation(fields: [userId], references: [id])
+
+  @@map("user_preferences")
+}
+
+/// --------------------
+/// Suppression List (opt-outs, bounces, complaints)
+/// --------------------
+model SuppressionList {
+  id        String   @id @default(cuid())
+  tenantId  String
+  channel   Channel
+  value     String   // email, phone number, etc.
+  type      SuppressionType
+  reason    String?
+  source    String?
+  createdAt DateTime @default(now())
+  expiresAt DateTime?
+
+  // Relations
+  Tenant Tenant @relation(fields: [tenantId], references: [id])
+
+  @@unique([tenantId, channel, value])
+  @@map("suppression_list")
+}
+
+/// --------------------
+/// Webhook Endpoints
+/// --------------------
+model WebhookEndpoint {
+  id          String     @id @default(cuid())
+  tenantId    String
+  url         String
+  description String?
+  events      String[]   // Events to receive
+  secret      String?    // Signing secret
+  active      Boolean    @default(true)
+  createdAt   DateTime   @default(now())
+  updatedAt   DateTime   @updatedAt
+
+  // Relations
+  Tenant Tenant @relation(fields: [tenantId], references: [id])
+
+  @@map("webhook_endpoints")
+}
+
+/// --------------------
+/// Billing Plans
+/// --------------------
+model BillingPlan {
+  id          String   @id @default(cuid())
+  tenantId    String
+  planId      String   // Stripe/Braintree plan ID
+  name        String
+  description String?
+  limits      Json     // Monthly quotas, features, etc.
+  status      BillingStatus @default(ACTIVE)
+  currentPeriodStart DateTime?
+  currentPeriodEnd   DateTime?
+  cancelAt    DateTime?
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  // Relations
+  Tenant Tenant @relation(fields: [tenantId], references: [id])
+
+  @@map("billing_plans")
+}
+
+/// --------------------
+/// Notification Tags (for categorization)
+/// --------------------
+model NotificationTag {
+  id             String   @id @default(cuid())
+  notificationId String
+  tag            String
+
+  // Relations
+  Notification Notification @relation(fields: [notificationId], references: [id])
+
+  @@unique([notificationId, tag])
+  @@map("notification_tags")
+}
+
+/// --------------------
+/// Enums
+/// --------------------
+enum Channel {
+  EMAIL
+  SMS
+  PUSH
+  WHATSAPP
+}
+
+enum NotificationStatus {
+  QUEUED
+  PROCESSING
+  SENT
+  DELIVERED
+  FAILED
+  BOUNCED
+  COMPLAINED
+  OPENED
+  CLICKED
+  UNSUBSCRIBED
+}
+
+enum TemplateStatus {
+  DRAFT
+  ACTIVE
+  DISABLED
+  ARCHIVED
+}
+
+enum CampaignStatus {
+  DRAFT
+  SCHEDULED
+  RUNNING
+  PAUSED
+  COMPLETED
+  CANCELLED
+}
+
+enum OTPType {
+  LOGIN
+  PASSWORD_RESET
+  EMAIL_VERIFICATION
+  PHONE_VERIFICATION
+  TWO_FACTOR
+  TRANSACTION
+}
+
+enum TenantStatus {
+  ACTIVE
+  SUSPENDED
+  DELETED
+}
+
+enum ProviderType {
+  SMTP
+  SENDGRID
+  MAILGUN
+  TWILIO
+  FIREBASE
+  ONESIGNAL
+  CUSTOM
+}
+
+enum SuppressionType {
+  BOUNCE
+  COMPLAINT
+  UNSUBSCRIBE
+  MANUAL
+}
+
+enum BillingStatus {
+  ACTIVE
+  TRIALING
+  PAST_DUE
+  CANCELLED
+  EXPIRED
+}
